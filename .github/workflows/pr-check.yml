@@ -86,7 +86,9 @@ jobs:
         run: '[[ -f scripts/ci-test.sh ]] && echo yes=1 >> "$GITHUB_OUTPUT" || echo "没有 scripts/ci-test.sh，跳过"'
       - if: steps.has.outputs.yes == '1'
         uses: actions/setup-node@v5
-        with: { node-version: "${{ inputs.node-version }}" }
+        with:
+          node-version: "${{ inputs.node-version }}"
+          package-manager-cache: false   # 避免在 corepack enable 之前按 packageManager 查找全局 pnpm 报错（2026-12-11）
       - if: steps.has.outputs.yes == '1'
         env: { NODE_AUTH_TOKEN: "${{ github.token }}" }
         run: corepack enable && bash scripts/ci-test.sh
