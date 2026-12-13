@@ -13,7 +13,8 @@
 # manifest: deploy（默认，多端项目）时版本清单经部署入口放到服务端下载站，还要部署入口（DEPLOY_SSH_KEY、DEPLOY_HOST、DEPLOY_KNOWN_HOSTS）；
 # manifest: oss（独立桌面应用，没有服务端）时版本清单也放 OSS，不需要部署入口。
 # go-version：构建前装 Go（比如从源码编译随应用分发的命令行工具），不填不装。
-# runner：macOS 构建机，默认 macos-14；原生 App 要更新的 Xcode / macOS SDK（如 SwiftPM 6、macOS 15 SDK）时传 macos-15。
+# runner：macOS 构建机，默认 macos-14；原生 App 要更新的 Xcode / macOS SDK（如 SwiftPM 6、macOS 15/26 SDK）时传 macos-15 / macos-26，也可传自托管构建机标签。
+# fallback-runner：可选，默认空。配合自托管 runner 使用：gate 阶段通过只读 Secret RUNNER_PROBE_TOKEN（Fine-grained PAT，仅需 Administration: Read-only）探测带 runner 标签的自托管构建机是否 online；若离线、未配令牌或探测失败则自动回退到 fallback-runner（如 macos-26）。
 # sign：用 Developer ID 证书正式签名并公证（默认 false：照旧，项目脚本自己 ad-hoc 签名）。打开后构建任务绑 production 环境，要这些环境 Secret：
 #   MACOS_CERT_P12_BASE64、MACOS_CERT_P12_PASSWORD（Developer ID Application 证书和私钥导出的 p12）、
 #   NOTARY_KEY_P8_BASE64、NOTARY_KEY_ID、NOTARY_ISSUER_ID（App Store Connect 的 API 密钥，公证用）；
@@ -34,8 +35,9 @@ on:
       manifest:     { type: string, default: "deploy" }   # deploy | oss（见上）
       go-version:   { type: string, default: "" }
       pnpm-version: { type: string, default: "10.32.1" }
-      runner:       { type: string, default: "macos-14" }   # 构建机：要更新的 Xcode / macOS SDK 时改（如 macos-15）
-      sign:         { type: boolean, default: false }       # Developer ID 签名 + 公证（见上）
+      runner:          { type: string, default: "macos-14" }   # 构建机：要更新的 Xcode / macOS SDK 时改（如 macos-26），或填自托管标签
+      fallback-runner: { type: string, default: "" }           # 可选：自托管 runner 离线时自动回退的托管构建机（如 macos-26）
+      sign:            { type: boolean, default: false }       # Developer ID 签名 + 公证（见上）
 
 permissions:
   contents: write
@@ -57,6 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      runner: ${{ steps.select-runner.outputs.runner }}
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0, ref: main }
@@ -67,11 +70,52 @@ jobs:
           bump: ${{ inputs.bump }}
           emergency: ${{ inputs.emergency }}
           token: ${{ github.token }}
+      - id: select-runner
+        name: 选择构建机
+        env:
+          PRIMARY: ${{ inputs.runner }}
+          FALLBACK: ${{ inputs.fallback-runner }}
+          PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
+        run: |
+          pick() {
+            echo "runner=$1" >> "$GITHUB_OUTPUT"
+            echo "构建机：$1${2:+（$2）}" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [[ -z "$FALLBACK" || "$PRIMARY" == "$FALLBACK" ]]; then
+            pick "$PRIMARY"
+            exit 0
+          fi
+          if [[ -z "$PROBE_TOKEN" ]]; then
+            echo "::warning::未配置 RUNNER_PROBE_TOKEN，无法探测自托管构建机 ${PRIMARY}，自动回退至 ${FALLBACK}"
+            pick "$FALLBACK" "未配置 RUNNER_PROBE_TOKEN，已回退"
+            exit 0
+          fi
+          resp="$(curl -fsS --max-time 10 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${PROBE_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" 2>/dev/null)" || resp=""
+          if [[ -z "$resp" ]]; then
+            echo "::warning::探测自托管构建机 ${PRIMARY} 失败，自动回退至 ${FALLBACK}"
+            pick "$FALLBACK" "探测失败，已回退"
+            exit 0
+          fi
+          online="$(jq -r --arg lbl "$PRIMARY" \
+            '[.runners[]? | select(.status == "online" and ((.labels // []) | any(.name == $lbl)))] | length' \
+            <<<"$resp" 2>/dev/null || echo 0)"
+          if [[ "${online:-0}" -gt 0 ]]; then
+            echo "✓ 检测到 ${online} 台在线构建机（标签 ${PRIMARY}），优先使用自托管算力"
+            pick "$PRIMARY" "自托管在线（${online} 台）"
+          else
+            echo "::warning::未检测到在线的 ${PRIMARY} 构建机（可能离线或断电），自动回退至 ${FALLBACK}"
+            pick "$FALLBACK" "${PRIMARY} 离线，已自动回退"
+          fi
 
   build:
     name: 构建（macOS）
     needs: gate
-    runs-on: ${{ inputs.runner }}         # Apple 芯片，原生构建 arm64（默认 macos-14）
+    runs-on: ${{ needs.gate.outputs.runner }}   # 优先自托管（若配了 fallback-runner 且在线），否则自动回退托管机
+    timeout-minutes: 45                         # 防止自托管构建机中途断电导致任务无限挂起
     environment: ${{ inputs.sign && 'production' || '' }}   # 签名证书只在 production（只允许 main）；不签名时不绑环境
     steps:
       - uses: actions/checkout@v5

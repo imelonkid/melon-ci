@@ -11,7 +11,7 @@ melonkid 各项目共用的 GitHub Actions 可复用流水线（开发发布平�
 | [`server-rollback.yml`](.github/workflows/server-rollback.yml) | 服务端回滚（不受窗口限制，秒级） | ✅ |
 | [`server-status.yml`](.github/workflows/server-status.yml) | 线上版本与最近部署事件 | ✅ |
 | [`mp-release.yml`](.github/workflows/mp-release.yml) | 微信小程序发布：门禁 → 打 tag `mp-v` → 构建 → 经部署入口在固定 IP 主机上传为体验版（`mp-upload`）→ GitHub Release；提审 / 全量在微信后台 | ✅ |
-| [`desktop-release.yml`](.github/workflows/desktop-release.yml) | 桌面端发布：门禁 → macOS 构建 → 对象存储 + 版本清单 + GitHub Release。`manifest: deploy`（默认，多端项目：清单经部署入口放服务端下载站）/ `oss`（独立桌面应用：清单也放对象存储，不需要部署入口）；`go-version` 构建前装 Go；`runner` 选 macOS 构建机；`sign: true` 用 Developer ID 正式签名并公证 | ✅ |
+| [`desktop-release.yml`](.github/workflows/desktop-release.yml) | 桌面端发布：门禁 → macOS 构建 → 对象存储 + 版本清单 + GitHub Release。`manifest: deploy`（默认，多端项目：清单经部署入口放服务端下载站）/ `oss`（独立桌面应用：清单也放对象存储，不需要部署入口）；`go-version` 构建前装 Go；`runner` 选 macOS 构建机，`fallback-runner` 支持自托管构建机离线自动回退（需只读 Secret `RUNNER_PROBE_TOKEN`）；`sign: true` 用 Developer ID 正式签名并公证 | ✅ |
 | [`npm-release.yml`](.github/workflows/npm-release.yml) | 库发布：门禁（main CI 绿，不查发布窗口）→ 打 tag → 测试 → 版本号按 tag 注入 → 发到 GitHub Packages → Release（说明取自 CHANGELOG） | ✅ |
 | [`actions/release-gate`](.github/actions/release-gate/action.yml) | 各端共用的发布门禁：发布窗口（`check-window: false` 可关，库用）、main CI 全绿、打 tag | ✅ |
 | `harmony-release.yml` | 鸿蒙发布 | 待 AGC 证书 |
@@ -71,6 +71,7 @@ jobs:
 
 | 版本 | 变化 |
 |---|---|
+| `v2` 兼容更新（2026-12-13） | `desktop-release` 新增 `fallback-runner` 输入与 `gate` 在线探测选机：自托管构建机在线时优先使用，离线/断电或未配 `RUNNER_PROBE_TOKEN` 时自动回退到 `fallback-runner`（如 `macos-26`），并为 `build` 增加 `timeout-minutes: 45` 超时保护 |
 | `v2` 兼容更新（2026-11-25） | `release-gate` 遇到 `main` CI 仍在 `queued / in_progress`（或刚合并尚未出现检查）时轮询等待结果（默认最长等 5 分钟、每 10 秒查一次、无检查宽限 60 秒）；任意必过检查失败立刻中止，同名重跑检查按最新记录判定 |
 | `v2` 兼容更新（2026-10-30） | `desktop-release` 签名公证：钉公证票据（`stapler staple`）失败时重试 5 次——票据从苹果 CloudKit 取，偶尔断连（Error 68），公证本身已通过 |
 | `v2` 兼容更新（2026-10-28） | `desktop-release` 加 `sign`（Developer ID 签名 + 公证，默认关，默认行为不变）；补记 `runner` 输入（默认 `macos-14`） |
